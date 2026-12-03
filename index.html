@@ -271,6 +271,22 @@ function raceInfo(r){
 const RECENT = {"5K":5,"10K":10,"Half":21.0975,"Marathon":42.195};
 const PH_SHARE = {Base:.28, Build:.31, Peak:.33, Taper:.30};
 const LONG_SHARE = {"5K":{Base:.28,Build:.30,Peak:.32,Taper:.28},"10K":{Base:.29,Build:.31,Peak:.33,Taper:.29},"Half":{Base:.30,Build:.34,Peak:.38,Taper:.30},"Marathon":{Base:.33,Build:.38,Peak:.45,Taper:.32},"Ultra":{Base:.35,Build:.40,Peak:.47,Taper:.33}};
+// Build-up check (coaching heuristic; thresholds are conservative defaults, adjust to taste):
+// a race is flagged when it is close AND current volume or longest run is still low for the distance.
+const BUILDUP = {"10K":{weeks:6,km:10,long:6},"Half":{weeks:10,km:15,long:10},"Marathon":{weeks:16,km:30,long:16},"Ultra":{weeks:20,km:40,long:25}};
+function buildupRisk(race, fit){
+  if (!race || !race.date) return null;
+  const I = raceInfo(race), need = BUILDUP[I.cat]; if (!need) return null;
+  const weeks = Math.max(0, Math.floor(daysBetween(today(), race.date)/7));
+  const km = Number(fit && fit.weeklyKm)||0, lr = Number(fit && fit.longestKm)||0;
+  if (weeks >= need.weeks || (km >= need.km && lr >= need.long)) return null;
+  return {weeks, km, lr, need, I};
+}
+function buildupMsg(r){
+  const lrTxt = r.lr ? L(` and a longest recent run of ${fmtKm(r.lr)} km`,` dan lari terjauh baru-baru ini ${fmtKm(r.lr)} km`) : "";
+  return L(`Short build-up: ${r.weeks} weeks to a ${r.I.label} from about ${r.km} km a week${lrTxt}. Most plans allow ${r.need.weeks}+ weeks from ${r.need.km}+ km a week with a long run near ${r.need.long} km. Finishing is not assured and injury risk is higher, so consider a shorter race or a later date.`,
+           `Masa persiapan pendek: ${r.weeks} minggu menuju ${r.I.label} dari sekitar ${r.km} km per minggu${lrTxt}. Umumnya dibutuhkan ${r.need.weeks}+ minggu dari ${r.need.km}+ km per minggu dengan long run mendekati ${r.need.long} km. Finis tidak terjamin dan risiko cedera lebih tinggi, jadi pertimbangkan race yang lebih pendek atau tanggal yang lebih jauh.`);
+}
 
 // ===== Personal bests → equivalence → paces & prediction =====
 // Riegel T2 = T1 × (D2/D1)^k. k = 1.07 is well calibrated up to the half marathon in
@@ -946,8 +962,12 @@ function readiness(){
     if (I.road && km > 42 && b.dist !== "Marathon" && P.from==="pb") notes.push(L("Formulas from shorter races tend to predict marathons too fast for recreational runners (often by 10 minutes or more), so the range is set about 4% slower. A recent marathon result is the best predictor.","Rumus dari race yang lebih pendek cenderung memprediksi marathon terlalu cepat untuk pelari rekreasi (sering 10 menit atau lebih), jadi rentangnya dibuat sekitar 4% lebih lambat. Hasil marathon terbaru adalah prediktor terbaik."));
   }
   if (c!=null && c<0.7) { adj += 0.03; notes.push(L(`You completed about ${Math.round(c*100)}% of planned time in the last weeks; the target allows for that.`,`Kamu menuntaskan sekitar ${Math.round(c*100)}% waktu yang direncanakan beberapa minggu terakhir; target sudah memperhitungkannya.`)); }
+  const risk = buildupRisk(S.race, S.fit);
+  if (risk) { adj += 0.05; notes.unshift(buildupMsg(risk)); }
   const hrs = S.fit.hours, need = I.minHours;
-  if (hrs < need) { adj += 0.03; notes.push(L(`${hrs} h a week is below the ${need} h most runners use to race a ${I.label} well. Finishing is realistic; a time goal is a stretch.`,`${hrs} jam per minggu di bawah ${need} jam yang umumnya dipakai pelari untuk race ${I.label} dengan baik. Finis itu realistis; target waktu akan berat.`)); }
+  if (hrs < need) { adj += 0.03; notes.push(risk
+    ? L(`${hrs} h a week is below the ${need} h most runners use to race a ${I.label} well.`,`${hrs} jam per minggu di bawah ${need} jam yang umumnya dipakai pelari untuk race ${I.label} dengan baik.`)
+    : L(`${hrs} h a week is below the ${need} h most runners use to race a ${I.label} well. Finishing is realistic; a time goal is a stretch.`,`${hrs} jam per minggu di bawah ${need} jam yang umumnya dipakai pelari untuk race ${I.label} dengan baik. Finis itu realistis; target waktu akan berat.`)); }
   const longest = Math.max(0, ...allSessions().filter(s=>(s.kind==="Long"||s.kind==="B2B"||s.kind==="BRace")&&s.status==="Done").map(s=>s.actualMin||s.min));
   if (I.cat==="Marathon" && longest < 120) notes.push(L(`Longest run logged: ${longest?longest+" min":"none yet"}. Aim to complete at least two runs of 2 hours or more before the taper.`,`Lari terlama yang tercatat: ${longest?longest+" menit":"belum ada"}. Usahakan minimal dua lari 2 jam atau lebih sebelum taper.`));
   if (I.ultra && longest < 180) notes.push(L(`Longest run logged: ${longest?longest+" min":"none yet"}. For an ultra, aim for a few long runs of 3 hours or more, plus back-to-back weekends, before the taper.`,`Lari terlama yang tercatat: ${longest?longest+" menit":"belum ada"}. Untuk ultra, usahakan beberapa long run 3 jam atau lebih, ditambah akhir pekan back-to-back, sebelum taper.`));
@@ -1296,6 +1316,9 @@ function sheetOnboard(){
       wireChips(sh);
       const upd = () => { const t = dists[picked(sh,"oDist")[0] ?? 2]; $("#oExtra",sh).hidden = !(t==="Ultra"||t==="Trail"); $("#oGainF",sh).hidden = t!=="Trail"; $("#oTerF",sh).hidden = t!=="Trail"; };
       $("#oDist",sh).addEventListener("click", () => setTimeout(upd)); upd();
+      const goLabel = $("#oGo",sh).textContent;
+      const resetRisk = () => { if (sh.dataset.riskOk) { delete sh.dataset.riskOk; $("#oGo",sh).textContent = goLabel; $("#oErr",sh).textContent = ""; } };
+      sh.addEventListener("input", resetRisk); sh.addEventListener("change", resetRisk); sh.addEventListener("click", e => { if (e.target.closest(".choice")) resetRisk(); });
       $("#oGo",sh).onclick = () => {
         const dist = dists[picked(sh,"oDist")[0] ?? 2], date = $("#oDate",sh).value, days = picked(sh,"oDays"), longDay = picked(sh,"oLong")[0];
         const err = m => { $("#oErr",sh).textContent = m; };
@@ -1318,6 +1341,8 @@ function sheetOnboard(){
             const pg = Number($("#oPgain",sh).value)||0, pk = pkm + pg/100, pace = pt/pk; if (pace < 150 || pace > 1800) return err(L("Check the previous result: the time looks off for that distance.","Cek hasil sebelumnya: waktunya tidak wajar untuk jarak itu."));
             race.prev = {km:pkm, gain:Math.round(pg), sec:pt, terrain:$("#oPter",sh).value}; }
         }
+        const risk = buildupRisk(race, {weeklyKm: Number($("#oKm",sh).value)||0, longestKm: Number($("#oLr",sh).value)||0});
+        if (risk && !sh.dataset.riskOk) { sh.dataset.riskOk = "1"; $("#oGo",sh).textContent = L("Build anyway","Tetap susun rencana"); return err(buildupMsg(risk)); }
         S.race = race;
         S.fit = {pbs, easyPace: ep||0, weeklyKm: Number($("#oKm",sh).value)||0, longestKm: Number($("#oLr",sh).value)||0, longestSet: today(), strengthExp: $("#oSx",sh).value, hours, runDays: days, longDay: days.includes(longDay)?longDay:days[days.length-1]};
         S.profile.name = $("#oName",sh).value.trim(); S.profile.weightKg = Number($("#oW",sh).value)||0;
@@ -1576,7 +1601,7 @@ function adviceFor(q){
   else if (inj==="return") out.next7.push(ADV().next7.ret);
   else out.next7.push(ADV().next7[phase] || ADV().next7.Base);
   if (busyN>=2) out.next7.push(fill(ADV().next7.busy, {n:busyN}));
-  if (S.fit.hours < R.I.minHours) out.next7.push(fill(ADV().next7.lowHours, {hours:S.fit.hours, need:R.I.minHours, dist:R.I.label}));
+  if (S.fit.hours < R.I.minHours && !buildupRisk(S.race, S.fit)) out.next7.push(fill(ADV().next7.lowHours, {hours:S.fit.hours, need:R.I.minHours, dist:R.I.label}));
   if (R.I.trail && (phase==="Build"||phase==="Peak")) out.next7.push(ADV().next7.trail);
   if (R.I.ultra && (phase==="Build"||phase==="Peak")) out.next7.push(ADV().next7.ultra);
   // fuel & recovery
